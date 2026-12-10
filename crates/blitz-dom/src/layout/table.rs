@@ -62,6 +62,8 @@ pub struct TableContext {
     pub captions: Vec<NodeId>,
     // Owns the calc allocations referenced by fixed percentage tracks.
     _calc_values: Vec<style::values::computed::LengthPercentage>,
+    // Owns the ComputedValues whose calc() allocations `style` points into.
+    _root_style: ServoArc<ComputedValues>,
     pub is_fixed: bool,
     pub computed_grid_info: AtomicRefCell<Option<DetailedGridInfo<Atom>>>,
     pub border_collapse: BorderCollapse,
@@ -128,6 +130,9 @@ struct AuthoredFold {
 pub struct TableCell {
     pub node_id: NodeId,
     style: taffy::Style<Atom>,
+    // Owns the ComputedValues whose calc() allocations `style` and
+    // `authored_width` point into.
+    _source_style: ServoArc<ComputedValues>,
     /// The cell's style as its own layout sees it: the primary style with the
     /// collapsed half-borders and an authored width left to the column.
     /// Derived lazily and again whenever the primary style changes.
@@ -569,6 +574,7 @@ pub(crate) fn build_table_context(
     let Some(stylo_styles) = root_node.primary_styles() else {
         panic!("Ignoring table because it has no styles");
     };
+    let root_style = ServoArc::clone(&stylo_styles);
 
     let mut style = table_taffy_style(&stylo_styles, wm);
     style.item_is_table = true;
@@ -968,6 +974,7 @@ pub(crate) fn build_table_context(
             oof_children,
             captions,
             _calc_values: calc_values,
+            _root_style: root_style,
             is_fixed,
             computed_grid_info: AtomicRefCell::new(None),
             border_collapse,
@@ -1508,11 +1515,12 @@ impl TableCollector {
             .and_then(|val| val.trim().parse::<u16>().ok())
             .map(|v| if v == 0 { MAX_GRID_LINE } else { v })
             .unwrap_or(1);
-        let (mut style, borders) = {
+        let (mut style, borders, source_style) = {
             let stylo_style = node.primary_styles().unwrap();
             (
                 table_taffy_style(&stylo_style, self.wm),
                 border_candidates(&stylo_style, 6, node_id),
+                ServoArc::clone(&stylo_style),
             )
         };
 
@@ -1583,6 +1591,7 @@ impl TableCollector {
         self.cells.push(TableCell {
             node_id,
             style,
+            _source_style: source_style,
             layout_style: CellLayoutStyle::default(),
             row,
             column: column as u16,
@@ -2155,12 +2164,27 @@ impl TableTreeWrapper<'_, '_> {
         node_id: taffy::NodeId,
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
-        use taffy::MaybeResolve as _;
+        use taffy::{MaybeMath as _, MaybeResolve as _};
         let style_width = self.ctx.style.size.width;
         let width = inputs.known_dimensions.width.or_else(|| {
             (style_width.tag() != taffy::CompactLength::AUTO_TAG)
                 .then(|| style_width.maybe_resolve(inputs.parent_size.width, resolve_calc_value))
                 .flatten()
+                .map(|w| {
+                    let max_width = self
+                        .ctx
+                        .style
+                        .max_size
+                        .width
+                        .maybe_resolve(inputs.parent_size.width, resolve_calc_value);
+                    let min_width = self
+                        .ctx
+                        .style
+                        .min_size
+                        .width
+                        .maybe_resolve(inputs.parent_size.width, resolve_calc_value);
+                    w.maybe_min(max_width).maybe_max(min_width)
+                })
         });
         self.set_cell_padding_basis(width);
         self.size_fixed_columns(width);

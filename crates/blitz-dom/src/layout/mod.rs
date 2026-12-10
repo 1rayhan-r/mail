@@ -664,6 +664,13 @@ impl LayoutPassState<'_> {
                                         .max_size
                                         .width
                                         .maybe_resolve(inputs.parent_size.width, resolve_calc_value),
+                                )
+                                .maybe_max(
+                                    context
+                                        .style
+                                        .min_size
+                                        .width
+                                        .maybe_resolve(inputs.parent_size.width, resolve_calc_value),
                                 ),
                         ),
                         taffy::AvailableSpace::MaxContent => Some(f32::INFINITY),

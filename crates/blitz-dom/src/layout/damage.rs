@@ -128,6 +128,14 @@ impl BaseDocument {
             damage.insert(CONSTRUCT_BOX);
         }
 
+        // A table's `TableContext` snapshots the table's and its parts' layout
+        // styles during box construction, so rebuild it when layout styles in
+        // the table change.
+        if damage.intersects(ONLY_RELAYOUT) && self.nodes[node_id].flags.is_table_root() {
+            damage.insert(CONSTRUCT_BOX);
+            damage_for_parent.insert(CONSTRUCT_DESCENDENT);
+        }
+
         // Reconstruction replaces the anonymous boxes with freshly styled ones.
         if !own_damage.is_empty() && !damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC) {
             let anonymous_damage = self.refresh_anonymous_block_styles(node_id);

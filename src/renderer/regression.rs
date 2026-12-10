@@ -2037,3 +2037,121 @@ fn an_offscreen_message_holds_no_tiles_until_it_is_in_view_again() {
     assert!(!r.tiles.is_empty());
     assert_eq!(r.displayed_height(), height);
 }
+
+#[test]
+fn issue_634_calc_table_survives_media_query_restyle() {
+    let html = r#"<!doctype html>
+<html>
+<head>
+<style>
+@media (max-width: 645px) {
+    .hide-in-mobile { display: none; }
+}
+@media screen and (max-width: 480px) {
+    .column { width: 100% !important; max-width: 100% !important; min-width: auto !important; }
+}
+</style>
+</head>
+<body style="margin:0">
+<table width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto">
+  <tbody>
+    <tr>
+      <td>
+        <table class="column" cellpadding="0" cellspacing="0"
+               style="display:inline-table;table-layout:fixed;max-width:100%;width:calc(230400px - 48000%);min-width:calc(100%)">
+          <tbody>
+            <tr>
+              <td style="width:calc(100% - 20px);padding:10px">
+                <span class="hide-in-mobile">Desktop banner</span>
+                Hello from a responsive email table with calc widths.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </td>
+    </tr>
+  </tbody>
+</table>
+</body>
+</html>"#;
+
+    let mut r = renderer(html);
+    for (w, h, scale) in [(520, 900, 1.0), (800, 900, 1.0), (400, 900, 1.0), (800, 900, 1.5)] {
+        r.render_cpu_if_needed(w, h, scale)
+            .unwrap()
+            .expect("message should render after media-query restyle");
+    }
+}
+
+#[test]
+fn issue_634_fixed_table_calc_width_honours_min_and_max_width() {
+    let text = "Responsive email column text that should wrap cleanly across the column width rather than collapsing to zero or overflowing the viewport.";
+    let fab_four = format!(
+        r#"<body style="margin:0"><table cellpadding="0" cellspacing="0" style="table-layout:fixed;max-width:100%;width:calc(230400px - 48000%);min-width:calc(100%)"><tbody><tr><td>{text}</td></tr></tbody></table></body>"#
+    );
+    let reference = format!(
+        r#"<body style="margin:0"><table cellpadding="0" cellspacing="0" style="table-layout:fixed;width:100%"><tbody><tr><td>{text}</td></tr></tbody></table></body>"#
+    );
+
+    // Above 480px, calc(230400px - 48000%) clamps to 0px and min-width: calc(100%) brings it back to 100%.
+    let mut actual_wide = renderer(&fab_four);
+    let mut expected_wide = renderer(&reference);
+    actual_wide.render_cpu_if_needed(600, 900, 1.0).unwrap();
+    expected_wide.render_cpu_if_needed(600, 900, 1.0).unwrap();
+    assert_eq!(actual_wide.zoom, 1.0);
+    assert!(
+        (actual_wide.content_height - expected_wide.content_height).abs() <= 1.0,
+        "wide calc table height {} differed from 100% reference {}",
+        actual_wide.content_height,
+        expected_wide.content_height
+    );
+
+    // Below 480px, calc(230400px - 48000%) is >38,000px and max-width: 100% clamps it to the viewport.
+    let mut actual_narrow = renderer(&fab_four);
+    let mut expected_narrow = renderer(&reference);
+    actual_narrow.render_cpu_if_needed(400, 900, 1.0).unwrap();
+    expected_narrow.render_cpu_if_needed(400, 900, 1.0).unwrap();
+    assert_eq!(actual_narrow.zoom, 1.0);
+    assert!(
+        (actual_narrow.content_height - expected_narrow.content_height).abs() <= 1.0,
+        "narrow calc table height {} differed from 100% reference {}",
+        actual_narrow.content_height,
+        expected_narrow.content_height
+    );
+}
+
+#[test]
+fn issue_634_table_restyle_updates_cached_table_width() {
+    let html = r#"<!doctype html>
+<html>
+<head>
+<style>
+.cell { width: 120px; }
+@media (max-width: 480px) {
+    .cell { width: 380px; }
+}
+</style>
+</head>
+<body style="margin:0">
+<table cellpadding="0" cellspacing="0">
+  <tbody>
+    <tr>
+      <td class="cell">This paragraph wraps into several lines at 120px wide and fewer lines at 380px wide.</td>
+    </tr>
+  </tbody>
+</table>
+</body>
+</html>"#;
+
+    let mut r = renderer(html);
+    r.render_cpu_if_needed(600, 900, 1.0).unwrap();
+    let narrow_cell_height = r.content_height;
+
+    r.render_cpu_if_needed(440, 900, 1.0).unwrap();
+    let widened_cell_height = r.content_height;
+
+    assert!(
+        widened_cell_height < narrow_cell_height,
+        "media-query table cell width increase should reduce height ({widened_cell_height} vs {narrow_cell_height})"
+    );
+}
